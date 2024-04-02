@@ -4,6 +4,7 @@ import (
 	rotatelogs "github.com/lestrrat-go/file-rotatelogs"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+	"os"
 	"strings"
 	"time"
 )
@@ -29,6 +30,10 @@ func InitLogger(warnFile, infoFile, debugFile, newName string, maxSaveTime, rota
 		debugCore := zapcore.NewCore(GetConfig(), debugWriter, zap.DebugLevel)
 		cores = append(cores, debugCore)
 	}
+
+	// 将日志写入到控制台和日志文件中
+	consoleCore := zapcore.NewCore(GetConfig(), zapcore.Lock(zapcore.AddSync(zapcore.AddSync(os.Stdout))), zap.DebugLevel)
+	cores = append(cores, consoleCore)
 
 	core := zapcore.NewTee(cores...)
 
