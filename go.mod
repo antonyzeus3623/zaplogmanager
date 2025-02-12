@@ -1,4 +1,4 @@
-module gitee.com/antonyzeus/logger
+module gitee.com/antonyzeus/zaplogmanager
 
 go 1.21
 
