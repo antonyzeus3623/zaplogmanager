@@ -1,22 +1,42 @@
 package zaplogmanager
 
 import (
-	"go.uber.org/zap"
+	"sync"
 	"time"
+
+	"go.uber.org/zap"
 )
 
 // 定时任务调度模块
 
+// compressionOnce 防止 StartLogCompression 被多次调用时启动多个并行调度器
+//
+// Bug 场景（修复前）：用户曾反馈"每天 01:00:00 在 1ms 内连续出现 3 条
+// [开始处理目录...] DEBUG"，意味着有 3 个 scheduleDailyJob goroutine 并行运行。
+//
+// 可能的触发路径：
+//  1. InitLogger 被多次触发（测试代码 / 热重载 / 程序残留）
+//  2. 程序有多个实例在跑
+//  3. 程序启动时刻恰好与调度时刻重合（waitDuration ≈ 0），timer 立即触发
+//
+// 加了 sync.Once 之后，无论 StartLogCompression 被调用多少次，
+// 内部的首次压缩 + 每日调度 goroutine 只会启动一次。
+var compressionOnce sync.Once
+
 // StartLogCompression 启动日志压缩调度
 // 参数说明：hour(小时) minute(分钟) second(秒) - 每天运行时间
 // compressMaxSave: 压缩文件保留时间 logDirs: 需要监控的日志目录
+//
+// 线程安全：无论被调用多少次（包括并发调用），实际启动的 scheduler goroutine
+// 永远只有一个。重复调用会被静默忽略，不打日志（避免日志循环）。
 func StartLogCompression(hour, minute, second int, compressMaxSave time.Duration, logDirs ...string) {
-	// 程序启动时立即执行一次日志压缩和清理
-	zap.S().Debugf("开始启动首次日志压缩和清理...")
-	safeRunCompressionJob(logDirs, compressMaxSave)
+	compressionOnce.Do(func() {
+		zap.S().Debugf("开始启动首次日志压缩和清理...")
+		safeRunCompressionJob(logDirs, compressMaxSave)
 
-	// 启动定时任务
-	go scheduleDailyJob(hour, minute, second, compressMaxSave, logDirs...)
+		// 启动定时任务
+		go scheduleDailyJob(hour, minute, second, compressMaxSave, logDirs...)
+	})
 }
 
 // scheduleDailyJob 核心调度逻辑
