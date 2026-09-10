@@ -1,6 +1,10 @@
 package zaplogmanager
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,7 +24,7 @@ import (
 //  3. 程序启动时刻恰好与调度时刻重合（waitDuration ≈ 0），timer 立即触发
 //
 // 加了 sync.Once 之后，无论 StartLogCompression 被调用多少次，
-// 内部的首次压缩 + 每日调度 goroutine 只会启动一次。
+// 内部的首次压缩 + 每日调度 goroutine + 大小监控 goroutine 只会启动一次。
 var compressionOnce sync.Once
 
 // StartLogCompression 启动日志压缩调度
@@ -34,29 +38,97 @@ func StartLogCompression(hour, minute, second int, compressMaxSave time.Duration
 		zap.S().Debugf("开始启动首次日志压缩和清理...")
 		safeRunCompressionJob(logDirs, compressMaxSave)
 
-		// 启动定时任务
+		// 启动每日定时任务
 		go scheduleDailyJob(hour, minute, second, compressMaxSave, logDirs...)
+
+		// 启动一个独立 goroutine 来执行定时大小监控任务
+		go func() {
+			ticker := time.NewTicker(sizeCheckInterval)
+			defer ticker.Stop()
+
+			for range ticker.C {
+				zap.S().Debugf("启动小时级日志大小监控...")
+				safeRunCompressionJob(logDirs, compressMaxSave)
+			}
+		}()
 	})
 }
 
 // scheduleDailyJob 核心调度逻辑
 func scheduleDailyJob(hour, minute, second int, compressMaxSave time.Duration, logDirs ...string) {
-	// 保证只在一个循环中触发
 	for {
-		// 计算到下次执行时间的延迟
 		next := nextRunTime(hour, minute, second)
-		waitDuration := time.Until(next)
+		timer := time.NewTimer(time.Until(next))
+		<-timer.C
 
-		// 创建精准定时器
-		timer := time.NewTimer(waitDuration)
-		<-timer.C // 等待到目标时间
+		if isTargetHour(next, 1) {
+			// 执行压缩任务
+			safeRunCompressionJob(logDirs, compressMaxSave)
 
-		// 执行压缩任务
-		safeRunCompressionJob(logDirs, compressMaxSave)
+			// 执行跨天压缩
+			fileLock.Lock()
+			processOvernightLogs(logDirs, compressMaxSave)
+			fileLock.Unlock()
+		}
 
-		// 重置定时器为24小时循环
-		timer.Stop() // 清除已到期定时器
+		timer.Stop()
 	}
+}
+
+func processOvernightLogs(logDirs []string, compressMaxSave time.Duration) {
+	yesterday := time.Now().AddDate(0, 0, -1).Format(dateFormat)
+
+	for _, dir := range logDirs {
+		// 处理跨天日志
+		err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+			if currentLogRegex.MatchString(path) && isYesterdayLog(path, yesterday) {
+				zap.S().Infof("检测到跨天日志：%s", path)
+				if err := forceCompressOvernightLog(path); err != nil {
+					zap.S().Errorf("跨天压缩失败：%v", err)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			zap.S().Error(err)
+			return
+		}
+
+		// 清理过期压缩日志
+		if err := cleanExpiredGzLogs(dir, compressMaxSave); err != nil {
+			zap.S().Errorf("清理过期日志失败：%v", err)
+		}
+	}
+}
+
+// isTargetHour 判断是否是目标小时
+func isTargetHour(t time.Time, targetHour int) bool {
+	return t.Hour() == targetHour
+}
+
+// forceCompressOvernightLog 跨天压缩
+func forceCompressOvernightLog(src string) error {
+	// 保持原始文件名格式，只添加序号和.gz后缀
+	baseName := src
+	compressedName := fmt.Sprintf("%s.1.gz", baseName)
+
+	// 检查是否已存在压缩文件
+	if _, err := os.Stat(compressedName); err == nil {
+		return compressCurrentLogWithIndex(src)
+	}
+
+	// 执行压缩
+	if err := gzipLogFileWithIndex(src, compressedName); err != nil {
+		return fmt.Errorf("跨天压缩失败: %w", err)
+	}
+
+	// 压缩成功后删除原文件
+	return os.Remove(src)
+}
+
+func isYesterdayLog(path string, yesterday string) bool {
+	baseName := filepath.Base(path)
+	return strings.Contains(baseName, yesterday) && !gzExtRegex.MatchString(baseName)
 }
 
 // 计算下一个执行时刻（精确到秒）

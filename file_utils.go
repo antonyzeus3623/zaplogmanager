@@ -46,27 +46,10 @@ func isOldLogFile(path string) bool {
 		return false
 	}
 
-	// 计算当日零点（UTC时间）
+	// 计算当日零点（本地时区）
 	now := time.Now().Local()
 	currentDate := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 
-	// 文件日期是否是当日
+	// 文件日期是否在当日之前
 	return fileDate.Before(currentDate)
-}
-
-// isGzExpired 判断压缩文件是否过期
-func isGzExpired(path string, maxSaveTime time.Duration) bool {
-	filename := filepath.Base(path)
-	match := dateRegex.FindStringSubmatch(filename)
-	if len(match) == 0 {
-		return false
-	}
-
-	fileDate, err := time.Parse("20060102", match[1])
-	if err != nil {
-		return false
-	}
-
-	expirationTime := time.Now().Add(-maxSaveTime)
-	return fileDate.Before(expirationTime)
 }
