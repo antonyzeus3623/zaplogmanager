@@ -1,0 +1,21 @@
+{
+  "canonicalRemote": "gitee",
+  "canonicalModule": "gitee.com/antonyzeus/zaplogmanager",
+  "canonicalBranch": "master",
+  "targets": [
+    {
+      "name": "gitee",
+      "remote": "gitee",
+      "module": "gitee.com/antonyzeus/zaplogmanager",
+      "remoteBranch": "master",
+      "localBranch": "master"
+    },
+    {
+      "name": "github",
+      "remote": "github",
+      "module": "github.com/antonyzeus3623/zaplogmanager",
+      "remoteBranch": "master",
+      "localBranch": "gh-master"
+    }
+  ]
+}

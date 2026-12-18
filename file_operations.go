@@ -26,11 +26,18 @@ var (
 	dirLocks = &dirLockMap{
 		locks: make(map[string]*sync.Mutex),
 	}
+	// processingDirs 记录正在处理的目录，key 必须是绝对路径
+	// （历史 Bug：标记时用相对路径、删除时用绝对路径，导致状态永远无法释放，
+	//  压缩任务从第一次运行之后全部被跳过）
 	processingDirs = make(map[string]bool)
-	processingMu   sync.Mutex
+	// dirProcessingStart 记录每个目录开始处理的时间，用于判断任务是否卡死
+	dirProcessingStart = make(map[string]time.Time)
+	processingMu       sync.Mutex
 	// 添加文件处理状态跟踪
 	processingFiles = make(map[string]bool)
-	filesMu         sync.Mutex
+	// fileProcessingStart 记录每个文件开始处理的时间
+	fileProcessingStart = make(map[string]time.Time)
+	filesMu             sync.Mutex
 )
 
 // getLock 获取目录级别的锁
@@ -51,23 +58,41 @@ func (dm *dirLockMap) getLock(dir string) *sync.Mutex {
 func runCompressionJob(logDirs []string, compressMaxSave time.Duration) {
 	zap.S().Debugf("开始处理目录: %v", logDirs)
 
-	// 检查是否有正在处理的目录
+	// 先把目录统一转换成绝对路径，并校验目录是否存在。
+	// 绝对路径作为 processingDirs 的唯一 key，保证"标记"和"删除"使用同一个 key。
+	absDirs := make([]string, 0, len(logDirs))
+	for _, dir := range logDirs {
+		absDir, err := filepath.Abs(dir)
+		if err != nil {
+			zap.S().Errorf("路径转换失败: %v", err)
+			continue
+		}
+		if fi, err := os.Stat(absDir); err != nil || !fi.IsDir() {
+			zap.S().Warnf("目录不存在: %v", absDir)
+			continue
+		}
+		absDirs = append(absDirs, absDir)
+	}
+
 	processingMu.Lock()
-	// 清理过期的处理状态（超过5分钟未完成的任务）
-	for dir := range processingDirs {
-		if time.Since(lastRunTime) > time.Minute*5 {
+	// 清理过期的处理状态（按每个目录自己的开始时间判断，超过 processingTimeout 视为卡死）
+	now := time.Now()
+	for dir, start := range dirProcessingStart {
+		if now.Sub(start) > processingTimeout {
+			delete(dirProcessingStart, dir)
 			delete(processingDirs, dir)
 		}
 	}
 
 	// 检查并标记要处理的目录
-	dirsToProcess := make([]string, 0)
-	for _, dir := range logDirs {
+	dirsToProcess := make([]string, 0, len(absDirs))
+	for _, dir := range absDirs {
 		if processingDirs[dir] {
 			zap.S().Debugf("目录正在处理中，跳过: %v", dir)
 			continue
 		}
 		processingDirs[dir] = true
+		dirProcessingStart[dir] = now
 		dirsToProcess = append(dirsToProcess, dir)
 	}
 	processingMu.Unlock()
@@ -78,24 +103,14 @@ func runCompressionJob(logDirs []string, compressMaxSave time.Duration) {
 	}
 
 	var wg sync.WaitGroup
-	for _, rawDir := range dirsToProcess {
-		absDir, err := filepath.Abs(rawDir)
-		if err != nil {
-			zap.S().Errorf("路径转换失败: %v", err)
-			continue
-		}
-
-		if fi, err := os.Stat(absDir); err != nil || !fi.IsDir() {
-			zap.S().Warnf("目录不存在: %v", absDir)
-			continue
-		}
-
+	for _, absDir := range dirsToProcess {
 		wg.Add(1)
 		go func(d string) {
 			defer wg.Done()
 			defer func() {
 				processingMu.Lock()
 				delete(processingDirs, d)
+				delete(dirProcessingStart, d)
 				processingMu.Unlock()
 			}()
 
@@ -113,10 +128,12 @@ func runCompressionJob(logDirs []string, compressMaxSave time.Duration) {
 
 // processDirectory 处理单个目录
 func processDirectory(dir string, compressMaxSave time.Duration) error {
-	// 清理过期的文件处理状态
+	// 清理过期的文件处理状态（按每个文件自己的开始时间判断）
 	filesMu.Lock()
-	for file := range processingFiles {
-		if time.Since(lastRunTime) > time.Minute*5 {
+	now := time.Now()
+	for file, start := range fileProcessingStart {
+		if now.Sub(start) > processingTimeout {
+			delete(fileProcessingStart, file)
 			delete(processingFiles, file)
 		}
 	}
@@ -139,12 +156,14 @@ func processDirectory(dir string, compressMaxSave time.Duration) error {
 				return nil
 			}
 			processingFiles[path] = true
+			fileProcessingStart[path] = time.Now()
 			filesMu.Unlock()
 
 			// 确保在处理完成后清理状态
 			defer func() {
 				filesMu.Lock()
 				delete(processingFiles, path)
+				delete(fileProcessingStart, path)
 				filesMu.Unlock()
 			}()
 

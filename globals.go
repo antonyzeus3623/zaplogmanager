@@ -20,6 +20,9 @@ var (
 	sizeCheckInterval = time.Hour * 2  // 每两个小时检查一次
 	dateFormat        = "20060102"     // 日期格式
 
+	// processingTimeout 目录/文件处理任务的超时时间，超过则认为任务卡死并释放状态
+	processingTimeout = time.Minute * 5
+
 	// 任务最小执行间隔（防止多次调用时高频重复执行）
 	taskLock    sync.Mutex
 	lastRunTime time.Time

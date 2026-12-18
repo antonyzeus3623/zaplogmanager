@@ -61,7 +61,7 @@ func scheduleDailyJob(hour, minute, second int, compressMaxSave time.Duration, l
 		timer := time.NewTimer(time.Until(next))
 		<-timer.C
 
-		if isTargetHour(next, 1) {
+		if isTargetHour(next, hour) {
 			// 执行压缩任务
 			safeRunCompressionJob(logDirs, compressMaxSave)
 
@@ -133,7 +133,12 @@ func isYesterdayLog(path string, yesterday string) bool {
 
 // 计算下一个执行时刻（精确到秒）
 func nextRunTime(targetHour, targetMin, targetSec int) time.Time {
-	now := time.Now().Truncate(time.Second) // 去掉纳秒级时间
+	return nextRunTimeFrom(time.Now(), targetHour, targetMin, targetSec)
+}
+
+// nextRunTimeFrom 基于给定时间计算下一个执行时刻，便于单元测试
+func nextRunTimeFrom(now time.Time, targetHour, targetMin, targetSec int) time.Time {
+	now = now.Truncate(time.Second) // 去掉纳秒级时间
 
 	// 构造目标时间
 	next := time.Date(
@@ -142,8 +147,14 @@ func nextRunTime(targetHour, targetMin, targetSec int) time.Time {
 		now.Location(),
 	)
 
-	// 如果今天的时间已过，则设置为明天
-	if next.Before(now) {
+	// 目标时间不晚于当前时间时（含"相等"），顺延到下一天。
+	//
+	// 历史 Bug：这里原来用的是 next.Before(now)，严格小于。
+	// 定时器在 01:00:00 触发后，now 截断到整秒后恰好等于 next，
+	// Before 返回 false，next 没有顺延到明天，time.Until(next) 为负数，
+	// 定时器立即再次触发 —— 于是从 01:00:00.000 到 01:00:00.999
+	// 形成自旋，每秒空转上千轮，日志里刷出数千行 DEBUG。
+	if !next.After(now) {
 		next = next.AddDate(0, 0, 1)
 	}
 

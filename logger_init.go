@@ -50,7 +50,31 @@ func InitLogger(warnFile, infoFile, debugFile, newName string, maxSaveTime, rota
 	zap.ReplaceGlobals(_logger)
 
 	// 启动定时压缩任务
-	go StartLogCompression(1, 0, 0, compressMaxSave, filepath.Dir(warnFile), filepath.Dir(infoFile), filepath.Dir(debugFile))
+	// 注意：只收集真正配置了日志文件的目录。
+	// filepath.Dir("") 返回 "."，如果把空路径也传进去，
+	// 压缩任务会去扫描进程当前工作目录，可能误伤目录下的其它 .log 文件。
+	go StartLogCompression(1, 0, 0, compressMaxSave, collectLogDirs(warnFile, infoFile, debugFile)...)
+}
+
+// collectLogDirs 提取并去重需要监控的日志目录
+func collectLogDirs(files ...string) []string {
+	dirs := make([]string, 0, len(files))
+	seen := make(map[string]struct{}, len(files))
+	for _, f := range files {
+		if f == "" {
+			continue
+		}
+		dir := filepath.Dir(f)
+		if dir == "" {
+			dir = "."
+		}
+		if _, ok := seen[dir]; ok {
+			continue
+		}
+		seen[dir] = struct{}{}
+		dirs = append(dirs, dir)
+	}
+	return dirs
 }
 
 func GetConfig() zapcore.Encoder {

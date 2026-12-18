@@ -228,3 +228,61 @@ func main() {
     zaplogmanager.InitLogger(warnFile, infoFile, debugFile, newName, maxSaveTime, rotationTime)
 }
 ```
+
+---
+
+## 多平台同步（Gitee + GitHub）
+
+同一个库需要同时发布到 Gitee 和 GitHub，但两个平台的 module 路径必须不同：
+
+| 平台 | module 路径 | 远程仓库 |
+| ---- | ----------- | -------- |
+| Gitee | `gitee.com/antonyzeus/zaplogmanager` | `git@gitee.com:antonyzeus/zaplogmanager.git` |
+| GitHub | `github.com/antonyzeus3623/zaplogmanager` | `https://github.com/antonyzeus3623/zaplogmanager.git` |
+
+### 维护方式：本地只维护一份源码
+
+仓库里配置了两个 remote，源码只需要在 `master` 分支上维护：
+
+```bash
+git remote -v
+# gitee   git@gitee.com:antonyzeus/zaplogmanager.git
+# github  https://github.com/antonyzeus3623/zaplogmanager.git
+```
+
+- `master` 分支：`go.mod` 的 module 是 **Gitee** 路径，直接推送到 gitee 远程
+- `gh-master` 分支：由 `master` 自动派生，`go.mod` 的 module 被改写成 **GitHub** 路径，推送到 github 远程
+
+`scripts/sync.ps1` 负责改写 module 行、提交并推送，**源码本身永远只有一份需要人工维护**：
+
+```powershell
+# 演练（不推送），看看会做什么
+.\scripts\sync.ps1
+
+# 推送到两个平台
+.\scripts\sync.ps1 -Push
+
+# 只推某一个平台
+.\scripts\sync.ps1 -Push -Only github
+
+# 首次统一历史时使用（会覆盖目标平台旧的提交历史）
+.\scripts\sync.ps1 -Push -Force
+```
+
+平台与 module 路径的映射在 `scripts/sync.config.json` 中配置，其它双平台仓库可以直接复用这两个脚本。
+
+### 目录约定
+
+```
+zaplogmanager/
+├── compression_scheduler.go   # 定时调度
+├── file_operations.go         # 目录/文件压缩与清理
+├── file_utils.go              # 文件判定工具
+├── globals.go                 # 全局变量
+├── logger_init.go             # InitLogger 入口
+├── safety_utils.go            # 任务限流与 panic 保护
+├── zaplogmanager_test.go      # 回归测试
+└── scripts/
+    ├── sync.config.json       # 平台映射配置
+    └── sync.ps1               # 一键同步脚本
+```
