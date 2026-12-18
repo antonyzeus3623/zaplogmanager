@@ -249,11 +249,32 @@ foreach ($t in $targets) {
     if ($Tag) {
         # 两个平台的同名标签指向各自的提交，本地用不同名字保存避免冲突
         $localTag = if ($t.localBranch -eq $cfg.canonicalBranch) { $Tag } else { "$Tag.$($t.name)" }
-        Invoke-Git -Arguments @('tag', '-d', $localTag) -AllowFailure | Out-Null
-        Invoke-Git -Arguments @('tag', '-a', $localTag, '-m', "release $Tag ($($t.name))", $targetCommit) | Out-Null
 
-        if ($Push) {
-            $r = Invoke-Git -Arguments @('push', $t.remote, "${localTag}:refs/tags/$Tag") -AllowFailure
+        # 本地标签已存在且指向同一提交时直接复用，避免重复创建导致标签对象变化
+        $localSha = ''
+        $exists = (Invoke-Git -Arguments @('rev-parse', '--verify', '--quiet', "refs/tags/$localTag") -AllowFailure).ExitCode -eq 0
+        if ($exists) {
+            $localSha = (Invoke-Git -Arguments @('rev-list', '-n', '1', "refs/tags/$localTag")).Output.Trim()
+        }
+        if ($localSha -ne $targetCommit) {
+            Invoke-Git -Arguments @('tag', '-d', $localTag) -AllowFailure | Out-Null
+            Invoke-Git -Arguments @('tag', '-a', $localTag, '-m', "release $Tag ($($t.name))", $targetCommit) | Out-Null
+            Write-Info "本地标签 $localTag -> $($targetCommit.Substring(0, 7))"
+        }
+        else {
+            Write-Info "本地标签 $localTag 已指向 $($targetCommit.Substring(0, 7))，复用"
+        }
+
+        # 远端标签已存在时：指向同一提交就跳过，否则强制更新
+        $remoteTag = (Invoke-Git -Arguments @('ls-remote', '--tags', $t.remote, "refs/tags/$Tag") -AllowFailure).Output.Trim()
+        if ($remoteTag -and $remoteTag -match [regex]::Escape($targetCommit)) {
+            Write-Info "$($t.remote) 上的标签 $Tag 已存在且指向同一提交，跳过推送"
+        }
+        elseif ($Push) {
+            $args = @('push')
+            if ($remoteTag) { $args += '--force' }
+            $args += @($t.remote, "${localTag}:refs/tags/$Tag")
+            $r = Invoke-Git -Arguments $args -AllowFailure
             if ($r.ExitCode -ne 0) {
                 Write-Err "推送标签 $Tag 到 $($t.remote) 失败："
                 Write-Host $r.Output
