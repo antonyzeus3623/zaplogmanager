@@ -1,4 +1,4 @@
-module gitee.com/antonyzeus/zaplogmanager
+module github.com/antonyzeus3623/zaplogmanager
 
 go 1.21
 
